@@ -1,0 +1,76 @@
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage
+from streamlit.testing.v1 import AppTest
+
+from bmstu_navigation_agent.agent import agent_graph
+from bmstu_navigation_agent.openrouter import ModelRequestError, OpenRouterSettings, classify_question
+
+
+APP = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+SETTINGS = OpenRouterSettings("offline-test-key")
+
+
+class ClassificationTest(unittest.TestCase):
+    def setUp(self):
+        self.settings = self.enterContext(patch("bmstu_navigation_agent.openrouter.load_settings", return_value=SETTINGS))
+        self.model = self.enterContext(patch("bmstu_navigation_agent.openrouter.ChatOpenRouter")).return_value
+        self.model.bind_tools.return_value = self.model
+        self.search = self.enterContext(patch("bmstu_navigation_agent.agent.search_knowledge", return_value=[]))
+
+    def test_classifies_only_the_current_question(self):
+        self.model.invoke.return_value = AIMessage(content="", tool_calls=[
+            {"name": "record_classification", "args": {"category": "location", "room_number": "504"}, "id": "test"},
+        ])
+
+        self.assertEqual("location", classify_question("  Где аудитория 504?  "))
+
+        self.model.invoke.assert_called_once()
+        self.assertEqual("record_classification", self.model.bind_tools.call_args.kwargs["tool_choice"])
+        messages = self.model.invoke.call_args.args[0]
+        self.assertEqual(2, len(messages))
+        self.assertEqual(("human", "Где аудитория 504?"), messages[1])
+
+    def test_does_not_call_model_without_a_key(self):
+        self.settings.return_value = None
+
+        self.assertIsNone(classify_question("Где туалеты?"))
+
+        self.model.invoke.assert_not_called()
+
+    def test_rejects_invalid_category(self):
+        self.model.invoke.return_value = AIMessage(content='{"category":"invalid"}')
+
+        with self.assertRaises(ModelRequestError):
+            classify_question("Где туалеты?")
+
+    def test_graph_skips_search_for_off_topic_questions(self):
+        self.model.invoke.return_value = AIMessage(content='```json\n{"category":"off_topic"}\n```')
+        question = "Какая столица у Франции?"
+
+        result = agent_graph.invoke({"question": question})
+
+        self.assertEqual({"question": question, "category": "off_topic"}, result)
+        self.search.assert_not_called()
+        self.model.invoke.assert_called_once()
+
+    def test_streamlit_displays_classification(self):
+        self.model.invoke.return_value = AIMessage(content='{"category":"complaint"}')
+        app = AppTest.from_file(str(APP)).run()
+        app.chat_input[0].set_value("На карте ошибка").run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual("Жалоба", app.markdown[-1].value)
+        self.search.assert_not_called()
+        self.model.invoke.assert_called_once()
+
+    def test_rejects_invalid_tool_arguments(self):
+        self.model.invoke.return_value = AIMessage(content="", invalid_tool_calls=[
+            {"name": "record_classification", "args": '{"category":', "id": "test", "error": "Invalid JSON"},
+        ])
+
+        with self.assertRaisesRegex(ModelRequestError, "некорректные аргументы"):
+            classify_question("Где аудитория 504?")
+        self.model.invoke.assert_called_once()

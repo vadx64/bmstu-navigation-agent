@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local journal and original floor plans
+/.runtime/
+/campus-plans.pdf
