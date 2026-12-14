@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
@@ -15,6 +16,8 @@ SETTINGS = OpenRouterSettings("offline-test-key")
 
 class ClassificationTest(unittest.TestCase):
     def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("bmstu_navigation_agent.journal.DATABASE_PATH", directory / "agent.sqlite3"))
         self.settings = self.enterContext(patch("bmstu_navigation_agent.openrouter.load_settings", return_value=SETTINGS))
         self.model = self.enterContext(patch("bmstu_navigation_agent.openrouter.ChatOpenRouter")).return_value
         self.model.bind_tools.return_value = self.model
@@ -64,7 +67,8 @@ class ClassificationTest(unittest.TestCase):
 
         self.assertFalse(app.exception)
         self.assertIn("№ 42", app.markdown[-1].value)
-        enqueue.assert_called_once_with("complaint", None)
+        self.assertEqual(("complaint", None), enqueue.call_args.args)
+        self.assertEqual("complaint", enqueue.call_args.kwargs["request_journal"].category)
         self.search.assert_not_called()
         self.model.invoke.assert_called_once()
 

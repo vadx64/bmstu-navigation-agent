@@ -30,6 +30,7 @@ def example_vectors(texts):
 class KnowledgeTest(unittest.TestCase):
     def setUp(self):
         temporary_directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("bmstu_navigation_agent.journal.DATABASE_PATH", temporary_directory / "agent.sqlite3"))
         self.knowledge_path = temporary_directory / "knowledge_base.md"
         self.knowledge_path.write_bytes((PROJECT / "knowledge_base.md").read_bytes())
 

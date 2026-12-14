@@ -1,6 +1,7 @@
 import json
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from langchain_core.documents import Document
@@ -21,6 +22,8 @@ def model_message(**payload):
 
 class RoomSearchTest(unittest.TestCase):
     def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("bmstu_navigation_agent.journal.DATABASE_PATH", directory / "agent.sqlite3"))
         settings = OpenRouterSettings("offline-test-key")
         self.enterContext(patch("bmstu_navigation_agent.openrouter.load_settings", return_value=settings))
         self.model = self.enterContext(patch("bmstu_navigation_agent.openrouter.ChatOpenRouter")).return_value

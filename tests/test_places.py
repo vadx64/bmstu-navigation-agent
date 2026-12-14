@@ -22,6 +22,7 @@ def model_message(name, **payload):
 class PlaceSearchTest(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("bmstu_navigation_agent.journal.DATABASE_PATH", directory / "agent.sqlite3"))
         self.enterContext(patch("bmstu_navigation_agent.places.INDEX_DIR", directory))
         self.knowledge = self.enterContext(patch("bmstu_navigation_agent.agent.search_knowledge", return_value=[]))
         settings = OpenRouterSettings("offline-test-key")

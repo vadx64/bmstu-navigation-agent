@@ -10,7 +10,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
-from bmstu_navigation_agent import handoff
+from bmstu_navigation_agent import handoff, journal
 from bmstu_navigation_agent.agent import agent_graph
 from bmstu_navigation_agent.openrouter import OpenRouterSettings
 from bmstu_navigation_agent.rooms import Room
@@ -27,14 +27,19 @@ class HandoffTest(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.queue_path = directory / "agent.sqlite3"
-        self.enterContext(patch.object(handoff, "QUEUE_PATH", self.queue_path))
+        self.enterContext(patch.object(journal, "DATABASE_PATH", self.queue_path))
         self.enterContext(patch("bmstu_navigation_agent.openrouter.load_settings", return_value=OpenRouterSettings("test")))
         self.model = self.enterContext(patch("bmstu_navigation_agent.openrouter.ChatOpenRouter")).return_value
         self.model.bind_tools.return_value = self.model
         self.knowledge = self.enterContext(patch("bmstu_navigation_agent.agent.search_knowledge", return_value=[]))
 
     def queue_records(self):
+        if not self.queue_path.is_file():
+            return []
         with closing(sqlite3.connect(self.queue_path)) as connection:
+            table = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'handoff_queue'")
+            if table.fetchone() is None:
+                return []
             return connection.execute("SELECT id, reason, description FROM handoff_queue ORDER BY id").fetchall()
 
     def test_complaint_appends_to_existing_queue_without_personal_details(self):
@@ -110,7 +115,7 @@ class HandoffTest(unittest.TestCase):
         app = AppTest.from_file(str(APP)).run()
         app.chat_input[0].set_value("Где аудитория 501?").run()
 
-        self.assertFalse(self.queue_path.exists())
+        self.assertEqual([], self.queue_records())
         self.assertIn("несколько совпадений", app.markdown[-1].value)
         app.text_input[0].set_value("Корпус не помню")
         app.button(key="FormSubmitter:clarification-Отправить уточнение").click().run()
@@ -121,6 +126,15 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual([
             (1, "unresolved", f'{handoff.HANDOFF_REASONS["unresolved"]}. Аудитория 501'),
         ], self.queue_records())
+        events = journal.read_events()
+        self.assertEqual(1, len({event.case_id for event in events}))
+        self.assertEqual([
+            "received", "classified", "knowledge_retrieved", "knowledge_checked", "room_checked",
+            "clarification_requested", "clarification_received", "classified", "knowledge_retrieved",
+            "knowledge_checked", "room_checked", "handoff",
+        ], [event.activity for event in events])
+        with closing(sqlite3.connect(self.queue_path)) as connection:
+            self.assertEqual((events[0].case_id,), connection.execute("SELECT case_id FROM handoff_queue").fetchone())
 
     def test_clarification_can_resolve_the_original_room_number(self):
         self.model.invoke.side_effect = [
@@ -135,7 +149,7 @@ class HandoffTest(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertIn("Аудитория 501", app.markdown[-1].value)
         self.assertIn("УЛК, этаж 5", app.markdown[-1].value)
-        self.assertFalse(self.queue_path.exists())
+        self.assertEqual([], self.queue_records())
 
     def test_new_question_does_not_use_unresolved_context(self):
         self.model.invoke.side_effect = [
@@ -149,7 +163,7 @@ class HandoffTest(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual("Вне темы", app.markdown[-1].value)
         self.assertFalse(app.text_input)
-        self.assertFalse(self.queue_path.exists())
+        self.assertEqual([], self.queue_records())
         self.assertEqual(("human", "Какая столица у Франции?"), self.model.invoke.call_args.args[0][-1])
 
     def test_queue_write_failure_does_not_confirm_handoff(self):

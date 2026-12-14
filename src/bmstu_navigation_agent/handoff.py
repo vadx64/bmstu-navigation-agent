@@ -1,10 +1,10 @@
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 from uuid import uuid4
 
+from bmstu_navigation_agent import journal
+from bmstu_navigation_agent.journal import RequestJournal
 
-QUEUE_PATH = Path(".runtime/agent.sqlite3")
 HANDOFF_REASONS = {
     "complaint": "Жалоба или сообщение об ошибке карты",
     "conflict": "Источники содержат противоречивые сведения",
@@ -16,13 +16,15 @@ class HandoffQueueError(RuntimeError):
     """The local queue could not be written."""
 
 
-def enqueue_handoff(reason: str, verified_location: str | None = None) -> int:
+def enqueue_handoff(
+    reason: str, verified_location: str | None = None, *, request_journal: RequestJournal | None = None,
+) -> int:
     description = HANDOFF_REASONS[reason]
     if verified_location:
         description = f"{description}. {verified_location}"
     try:
-        QUEUE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(QUEUE_PATH)) as connection, connection:
+        case_id = request_journal.case_id if request_journal else uuid4().hex
+        with journal.write_transaction() as connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS handoff_queue (
                     id INTEGER PRIMARY KEY,
@@ -31,20 +33,24 @@ def enqueue_handoff(reason: str, verified_location: str | None = None) -> int:
                     description TEXT NOT NULL
                 )
             """)
-            cursor = connection.execute(
-                "INSERT INTO handoff_queue (case_id, reason, description) VALUES (?, ?, ?)",
-                (uuid4().hex, reason, description),
-            )
-            return cursor.lastrowid
+            row = connection.execute("""
+                INSERT INTO handoff_queue (case_id, reason, description) VALUES (?, ?, ?)
+                ON CONFLICT (case_id) DO NOTHING RETURNING id
+            """, (case_id, reason, description)).fetchone()
+            if row is None:
+                return connection.execute("SELECT id FROM handoff_queue WHERE case_id = ?", (case_id,)).fetchone()[0]
+            if request_journal is not None:
+                journal.append_events(connection, [*request_journal.events, request_journal.event("handoff")])
+            return row[0]
     except (OSError, sqlite3.Error) as error:
         raise HandoffQueueError("Не удалось передать обращение дежурному. Попробуйте ещё раз позже.") from error
 
 
 def main() -> None:
-    if not QUEUE_PATH.is_file():
+    if not journal.DATABASE_PATH.is_file():
         print("В очереди пока нет обращений.")
         return
-    with closing(sqlite3.connect(f"{QUEUE_PATH.resolve().as_uri()}?mode=ro", uri=True)) as connection:
+    with closing(sqlite3.connect(f"{journal.DATABASE_PATH.resolve().as_uri()}?mode=ro", uri=True)) as connection:
         table = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'handoff_queue'")
         rows = connection.execute("SELECT id, description FROM handoff_queue ORDER BY id").fetchall() if table.fetchone() else []
     if not rows:

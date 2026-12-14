@@ -3,17 +3,29 @@ from typing import NotRequired, TypedDict
 from langchain_core.documents import Document
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.runtime import Runtime
 
-from bmstu_navigation_agent.handoff import HANDOFF_REASONS, enqueue_handoff
-from bmstu_navigation_agent.knowledge import KNOWLEDGE_BUILDING, search_knowledge
+from bmstu_navigation_agent.handoff import HANDOFF_REASONS, HandoffQueueError, enqueue_handoff
+from bmstu_navigation_agent.journal import UNKNOWN_CATEGORY, JournalError, RequestJournal, save_events
+from bmstu_navigation_agent.knowledge import KNOWLEDGE_BUILDING, KnowledgeBaseError, search_knowledge
 from bmstu_navigation_agent.openrouter import (
     NO_KNOWLEDGE_ANSWER,
+    ModelRequestError,
     SourceConflict,
     answer_from_knowledge,
     classify_and_extract,
 )
-from bmstu_navigation_agent.places import NO_PLACE_ANSWER, describe_place_search
+from bmstu_navigation_agent.places import NO_PLACE_ANSWER, PlaceIndexError, describe_place_search
 from bmstu_navigation_agent.rooms import RoomIndexError, RoomQuery, describe_room_search, find_rooms, has_room_source_conflict
+
+
+NODE_ACTIVITIES = {
+    "classify_request": "classified",
+    "retrieve_knowledge": "knowledge_retrieved",
+    "answer_request": "knowledge_checked",
+    "lookup_room": "room_checked",
+    "lookup_place": "place_checked",
+}
 
 
 class AgentState(TypedDict):
@@ -113,7 +125,7 @@ def route_after_lookup(state: AgentState) -> str:
     return END
 
 
-def handoff_request(state: AgentState) -> dict[str, str | bool | int]:
+def handoff_request(state: AgentState, runtime: Runtime[RequestJournal]) -> dict[str, str | bool | int]:
     reason = state.get("handoff_reason") or ("complaint" if state["category"] == "complaint" else "unresolved")
     verified_location = None
     if query := state.get("room"):
@@ -129,7 +141,7 @@ def handoff_request(state: AgentState) -> dict[str, str | bool | int]:
                 verified_location += f", {building}"
                 if wing:
                     verified_location += f", {wing} крыло"
-    number = enqueue_handoff(reason, verified_location)
+    number = enqueue_handoff(reason, verified_location, request_journal=runtime.context)
     return {
         "handoff_reason": reason,
         "handoff_number": number,
@@ -139,7 +151,7 @@ def handoff_request(state: AgentState) -> dict[str, str | bool | int]:
 
 
 def build_graph() -> CompiledStateGraph:
-    graph = StateGraph(AgentState)
+    graph = StateGraph(AgentState, context_schema=RequestJournal)
     graph.add_node("classify_request", classify_request)
     graph.add_node("retrieve_knowledge", retrieve_knowledge)
     graph.add_node("answer_request", answer_request)
@@ -157,3 +169,36 @@ def build_graph() -> CompiledStateGraph:
 
 
 agent_graph = build_graph()
+
+
+def run_request(request: AgentState, case_id: str) -> AgentState:
+    request_journal = RequestJournal(case_id)
+    request_journal.record("clarification_received" if request.get("clarification") else "received")
+    result = request.copy()
+    try:
+        for step in agent_graph.stream(request, context=request_journal, stream_mode="updates"):
+            for node, update in step.items():
+                if update:
+                    result.update(update)
+                if node == "classify_request":
+                    request_journal.category = result["category"] or UNKNOWN_CATEGORY
+                if activity := NODE_ACTIVITIES.get(node):
+                    request_journal.record(activity)
+    except (HandoffQueueError, KnowledgeBaseError, ModelRequestError, PlaceIndexError, RoomIndexError) as error:
+        request_journal.record("model_error" if isinstance(error, ModelRequestError) else "error")
+        try:
+            save_events(request_journal.events)
+        except JournalError as journal_error:
+            raise error from journal_error
+        raise
+
+    if "handoff_number" not in result:
+        if result.get("needs_clarification"):
+            activity = "clarification_requested"
+        elif result.get("answer"):
+            activity = "answered"
+        else:
+            activity = "refused"
+        request_journal.record(activity)
+        save_events(request_journal.events)
+    return result
