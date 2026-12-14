@@ -61,7 +61,9 @@ def search_places(question: str, building: str | None = None) -> list[Document]:
 
 def describe_place_search(question: str, building: str | None = None) -> str:
     candidates = search_places(question, building)
-    selected = select_place_candidates(question, [document.page_content for document in candidates])
+    selected = select_place_candidates(question, [
+        f"{document.page_content}\nИсточник: {document.metadata['source']}" for document in candidates
+    ])
     if not selected:
         return NO_PLACE_ANSWER
 

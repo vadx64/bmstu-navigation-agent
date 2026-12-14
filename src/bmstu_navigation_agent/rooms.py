@@ -73,8 +73,17 @@ def find_rooms(query: RoomQuery) -> list[Room]:
     ]
 
 
-def describe_room_search(query: RoomQuery) -> str:
-    matches = find_rooms(query)
+def has_room_source_conflict(matches: list[Room]) -> bool:
+    return (
+        len({(room.building, room.wing) for room in matches}) == 1
+        and len({room.floor for room in matches}) > 1
+        and len({source for room in matches for source in room.sources}) > 1
+    )
+
+
+def describe_room_search(query: RoomQuery, matches: list[Room] | None = None) -> str:
+    if matches is None:
+        matches = find_rooms(query)
     if not matches:
         scope = ", ".join(part for part in (query.building, f"{query.wing} крыло" if query.wing else None) if part)
         scope = f" ({scope})" if scope else ""

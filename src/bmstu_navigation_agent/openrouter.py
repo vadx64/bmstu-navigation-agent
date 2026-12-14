@@ -51,18 +51,21 @@ def _result_tool(name: str, description: str, properties: dict) -> dict:
 
 
 NULLABLE_TEXT = {"type": ["string", "null"]}
+RECORD_NUMBERS = {"type": "array", "items": {"type": "integer", "minimum": 1}}
 CLASSIFICATION_TOOL = _result_tool("record_classification", "Категория и явно заданные параметры поиска", {
     "category": {"type": "string", "enum": list(CATEGORIES)},
     "room_number": NULLABLE_TEXT,
     "building": NULLABLE_TEXT,
     "wing": NULLABLE_TEXT,
 })
-KNOWLEDGE_ANSWER_TOOL = _result_tool("record_knowledge_answer", "Ответ по базе знаний или статус отсутствия сведений", {
-    "status": {"type": "string", "enum": ["answered", "not_found"]},
+KNOWLEDGE_ANSWER_TOOL = _result_tool("record_knowledge_answer", "Результат поиска по базе знаний", {
+    "status": {"type": "string", "enum": ["answered", "not_found", "conflict"]},
     "answer": NULLABLE_TEXT,
+    "conflicting_records": RECORD_NUMBERS,
 })
 PLACE_SELECTION_TOOL = _result_tool("record_place_selection", "Номера подходящих записей указателя", {
-    "selected": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+    "selected": RECORD_NUMBERS,
+    "conflicting_records": RECORD_NUMBERS,
 })
 
 CLASSIFICATION_PROMPT = (
@@ -71,8 +74,10 @@ CLASSIFICATION_PROMPT = (
     "Поиск подходящего места по тому, что пользователь хочет сделать, тоже location. "
     "reference — справочный вопрос о кампусе; complaint — жалоба или сообщение об ошибке; "
     "off_topic — вне темы, включая вопросы про другие кампусы. "
+    "Если есть уточнение пользователя, определи категорию и параметры по вопросу с учётом уточнения. "
     "Заполни поля результата category, room_number, building и wing. "
-    "Если спрашивают конкретную аудиторию, скопируй её номер в room_number строкой со всеми буквами и ведущими нулями. "
+    "Если спрашивают о конкретной аудитории или сообщают об ошибке о ней, скопируй её номер в room_number "
+    "строкой со всеми буквами и ведущими нулями. "
     "Запрос из одного номера тоже может обозначать аудиторию. Для этажей, номеров общежитий и других объектов "
     "верни room_number: null. "
     "В building укажи корпус, в котором пользователь просит искать. "
@@ -94,6 +99,10 @@ KNOWLEDGE_ANSWER_PROMPT = ChatPromptTemplate.from_messages([
         "Если пользователь указал корпус или крыло, ответ должен относиться к ним. "
         "Заполни поля результата status и answer. Когда сведения есть, верни status «answered» "
         "и текст ответа в answer. При недостатке сведений верни status «not_found» и answer: null. "
+        "Если записи содержат несовместимые факты об одном и том же объекте в указанном месте, "
+        "верни status «conflict», answer: null и их номера в conflicting_records. "
+        "Разные объекты и разные этапы одного маршрута не являются противоречием. "
+        "В остальных случаях верни пустой список conflicting_records. "
         "Для текстового ответа используй JSON-объект."
     )),
     ("human", "Вопрос пользователя: {question}\n\nЗаписи базы знаний:\n{context}"),
@@ -106,7 +115,10 @@ PLACE_SELECTION_PROMPT = ChatPromptTemplate.from_messages([
         "Соседние места и похожие по назначению объекты не подходят, если пользователь назвал конкретное место. "
         "Если подходит несколько мест, выбери все подходящие записи без дубликатов. "
         "В поле selected верни список номеров подходящих записей "
-        "или пустой список, если ни одна не подходит. Для текстового ответа используй JSON-объект."
+        "или пустой список, если ни одна не подходит. Если в записях из разных источников есть "
+        "несовместимые сведения об одном и том же месте, укажи их номера в conflicting_records. "
+        "Разные места со схожими названиями не являются противоречием. "
+        "В остальных случаях верни пустой список conflicting_records. Для текстового ответа используй JSON-объект."
     )),
     ("human", "Вопрос пользователя: {question}\n\nЗаписи указателя:\n{candidates}"),
 ])
@@ -128,6 +140,10 @@ class RequestClassification:
 
 class ModelRequestError(RuntimeError):
     """The provider could not complete the request."""
+
+
+class SourceConflict(RuntimeError):
+    """The retrieved records disagree about the same subject."""
 
 
 def load_settings() -> OpenRouterSettings | None:
@@ -265,14 +281,25 @@ def answer_from_knowledge(question: str, context: list[str]) -> str | None:
     if settings is None:
         raise ModelRequestError("Для ответа по базе знаний задайте ключ OPENROUTER_API_KEY.")
 
-    messages = KNOWLEDGE_ANSWER_PROMPT.format_messages(question=question, context="\n\n---\n\n".join(context))
+    records = "\n\n---\n\n".join(f"Запись {index}\n{record}" for index, record in enumerate(context, start=1))
+    messages = KNOWLEDGE_ANSWER_PROMPT.format_messages(question=question, context=records)
     result = _invoke_result(settings, messages, KNOWLEDGE_ANSWER_TOOL, max_tokens=640)
+    if result.get("status") == "conflict":
+        if len(_record_numbers(result.get("conflicting_records"), len(context))) < 2:
+            raise ModelRequestError("Модель не указала две противоречащие записи базы знаний.")
+        raise SourceConflict
     if result.get("status") == "not_found":
         return None
     answer = _optional_text(result.get("answer"))
     if result.get("status") == "answered" and answer:
         return answer
     raise ModelRequestError("Модель не вернула результат поиска по базе знаний.")
+
+
+def _record_numbers(value: object, record_count: int) -> set[int]:
+    if not isinstance(value, list) or any(type(index) is not int or not 1 <= index <= record_count for index in value):
+        raise ModelRequestError("Модель не вернула допустимые номера записей.")
+    return set(value)
 
 
 def select_place_candidates(question: str, candidates: list[str]) -> set[int]:
@@ -283,9 +310,10 @@ def select_place_candidates(question: str, candidates: list[str]) -> set[int]:
         raise ModelRequestError("Для поиска мест задайте ключ OPENROUTER_API_KEY.")
     records = "\n\n".join(f"Запись {index}\n{record}" for index, record in enumerate(candidates, start=1))
     messages = PLACE_SELECTION_PROMPT.format_messages(question=question, candidates=records)
-    selected = _invoke_result(settings, messages, PLACE_SELECTION_TOOL, max_tokens=96).get("selected")
-    if not isinstance(selected, list) or any(
-        type(index) is not int or not 1 <= index <= len(candidates) for index in selected
-    ):
-        raise ModelRequestError("Модель не вернула допустимые номера записей указателя.")
-    return set(selected)
+    result = _invoke_result(settings, messages, PLACE_SELECTION_TOOL, max_tokens=128)
+    conflicting = _record_numbers(result.get("conflicting_records", []), len(candidates))
+    if conflicting:
+        if len(conflicting) < 2:
+            raise ModelRequestError("Модель не указала две противоречащие записи указателя.")
+        raise SourceConflict
+    return _record_numbers(result.get("selected"), len(candidates))

@@ -56,13 +56,15 @@ class ClassificationTest(unittest.TestCase):
         self.search.assert_not_called()
         self.model.invoke.assert_called_once()
 
-    def test_streamlit_displays_classification(self):
+    def test_streamlit_displays_number_for_a_complaint(self):
         self.model.invoke.return_value = AIMessage(content='{"category":"complaint"}')
         app = AppTest.from_file(str(APP)).run()
-        app.chat_input[0].set_value("На карте ошибка").run()
+        with patch("bmstu_navigation_agent.agent.enqueue_handoff", return_value=42) as enqueue:
+            app.chat_input[0].set_value("На карте ошибка").run()
 
         self.assertFalse(app.exception)
-        self.assertEqual("Жалоба", app.markdown[-1].value)
+        self.assertIn("№ 42", app.markdown[-1].value)
+        enqueue.assert_called_once_with("complaint", None)
         self.search.assert_not_called()
         self.model.invoke.assert_called_once()
 
