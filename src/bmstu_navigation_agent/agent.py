@@ -7,15 +7,18 @@ from langgraph.runtime import Runtime
 
 from bmstu_navigation_agent.handoff import HANDOFF_REASONS, HandoffQueueError, enqueue_handoff
 from bmstu_navigation_agent.journal import UNKNOWN_CATEGORY, JournalError, RequestJournal, save_events
-from bmstu_navigation_agent.knowledge import KNOWLEDGE_BUILDING, KnowledgeBaseError, search_knowledge
+from bmstu_navigation_agent.knowledge import KNOWLEDGE_BUILDING, KnowledgeBaseError, find_exact_knowledge_answer, search_knowledge
+from bmstu_navigation_agent.model_budget import model_budget
 from bmstu_navigation_agent.openrouter import (
     NO_KNOWLEDGE_ANSWER,
+    QUESTION_TOKEN,
     ModelRequestError,
     SourceConflict,
     answer_from_knowledge,
     classify_and_extract,
 )
 from bmstu_navigation_agent.places import NO_PLACE_ANSWER, PlaceIndexError, describe_place_search
+from bmstu_navigation_agent.request_policy import POLICY_REFUSAL, redact_sensitive, violates_request_policy
 from bmstu_navigation_agent.rooms import RoomIndexError, RoomQuery, describe_room_search, find_rooms, has_room_source_conflict
 
 
@@ -26,6 +29,8 @@ NODE_ACTIVITIES = {
     "lookup_room": "room_checked",
     "lookup_place": "place_checked",
 }
+MODEL_UNAVAILABLE = "Навигатор временно недоступен. Попробуйте задать вопрос позже."
+KNOWLEDGE_SOURCE = "Источник: база знаний навигатора."
 
 
 class AgentState(TypedDict):
@@ -40,6 +45,7 @@ class AgentState(TypedDict):
     needs_clarification: NotRequired[bool]
     handoff_reason: NotRequired[str]
     handoff_number: NotRequired[int]
+    model_failed: NotRequired[bool]
 
 
 def question_with_clarification(state: AgentState) -> str:
@@ -50,7 +56,10 @@ def question_with_clarification(state: AgentState) -> str:
 
 
 def classify_request(state: AgentState) -> dict[str, str | RoomQuery | None]:
-    classification = classify_and_extract(question_with_clarification(state))
+    question = question_with_clarification(state)
+    if violates_request_policy(question):
+        return {"category": "off_topic", "answer": POLICY_REFUSAL}
+    classification = classify_and_extract(question)
     if classification is None:
         return {"category": None}
     update: dict[str, str | RoomQuery | None] = {"category": classification.category}
@@ -75,12 +84,18 @@ def retrieve_knowledge(state: AgentState) -> dict[str, list[Document]]:
 
 def answer_request(state: AgentState) -> dict[str, str | bool]:
     context = [document.page_content for document in state["knowledge"]]
+    if room := state.get("room"):
+        number = room.number.casefold()
+        context = [
+            record for record in context
+            if number in QUESTION_TOKEN.findall(record.partition("\nОтвет: ")[0].casefold())
+        ]
     try:
         answer = answer_from_knowledge(question_with_clarification(state), context)
     except SourceConflict:
         return {"handoff_reason": "conflict"}
     return {
-        "answer": answer or NO_KNOWLEDGE_ANSWER,
+        "answer": f"{answer}\n\n{KNOWLEDGE_SOURCE}" if answer else NO_KNOWLEDGE_ANSWER,
         "knowledge_found": answer is not None,
         "needs_clarification": answer is None and state["category"] == "reference" and "room" not in state,
     }
@@ -171,31 +186,59 @@ def build_graph() -> CompiledStateGraph:
 agent_graph = build_graph()
 
 
+def model_fallback(result: AgentState, request_journal: RequestJournal) -> AgentState:
+    request_journal.record("model_error")
+    try:
+        answer = find_exact_knowledge_answer(question_with_clarification(result))
+    except KnowledgeBaseError:
+        answer = None
+    if answer:
+        request_journal.record("answered_model_error")
+    save_events(request_journal.events)
+    result.setdefault("category", None)
+    result.update({
+        "answer": f"{answer}\n\n{KNOWLEDGE_SOURCE}" if answer else MODEL_UNAVAILABLE,
+        "knowledge_found": answer is not None,
+        "needs_clarification": False,
+        "model_failed": True,
+    })
+    return result
+
+
 def run_request(request: AgentState, case_id: str) -> AgentState:
+    request = request.copy()
+    request["question"] = redact_sensitive(request["question"])
+    if "clarification" in request:
+        request["clarification"] = redact_sensitive(request["clarification"])
     request_journal = RequestJournal(case_id)
     request_journal.record("clarification_received" if request.get("clarification") else "received")
     result = request.copy()
     try:
-        for step in agent_graph.stream(request, context=request_journal, stream_mode="updates"):
-            for node, update in step.items():
-                if update:
-                    result.update(update)
-                if node == "classify_request":
-                    request_journal.category = result["category"] or UNKNOWN_CATEGORY
-                if activity := NODE_ACTIVITIES.get(node):
-                    request_journal.record(activity)
-    except (HandoffQueueError, KnowledgeBaseError, ModelRequestError, PlaceIndexError, RoomIndexError) as error:
-        request_journal.record("model_error" if isinstance(error, ModelRequestError) else "error")
+        with model_budget():
+            for step in agent_graph.stream(request, context=request_journal, stream_mode="updates"):
+                for node, update in step.items():
+                    if update:
+                        result.update(update)
+                    if node == "classify_request":
+                        request_journal.category = result["category"] or UNKNOWN_CATEGORY
+                    if activity := NODE_ACTIVITIES.get(node):
+                        request_journal.record(activity)
+    except ModelRequestError:
+        return model_fallback(result, request_journal)
+    except (HandoffQueueError, KnowledgeBaseError, PlaceIndexError, RoomIndexError) as error:
+        request_journal.record("error")
         try:
             save_events(request_journal.events)
         except JournalError as journal_error:
             raise error from journal_error
         raise
 
+    if result["category"] is None:
+        return model_fallback(result, request_journal)
     if "handoff_number" not in result:
         if result.get("needs_clarification"):
             activity = "clarification_requested"
-        elif result.get("answer"):
+        elif result["category"] != "off_topic" and result.get("answer"):
             activity = "answered"
         else:
             activity = "refused"

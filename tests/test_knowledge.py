@@ -15,7 +15,6 @@ PROJECT = Path(__file__).resolve().parents[1]
 QUESTION = "Где туалеты?"
 TOILET_QUESTION = "Как найти туалеты?"
 IRRELEVANT_RECORD = "Где находится музей университета?"
-ANSWER = "На первом этаже туалеты есть по обе стороны от центральной лестницы."
 
 
 def example_vectors(texts):
@@ -72,14 +71,15 @@ class KnowledgeTest(unittest.TestCase):
         self.model.invoke.side_effect = [
             AIMessage(content='{"category":"location"}'),
             AIMessage(content="", tool_calls=[
-                {"name": "record_knowledge_answer", "args": {"status": "answered", "answer": ANSWER}, "id": "test"},
+                {"name": "record_knowledge_answer", "args": {"status": "answered", "selected_records": [1]}, "id": "test"},
             ]),
         ]
         app = AppTest.from_file(str(PROJECT / "streamlit_app.py")).run()
         app.chat_input[0].set_value(QUESTION).run()
 
         self.assertFalse(app.exception)
-        self.assertEqual(ANSWER, app.markdown[-1].value)
+        self.assertIn("1. На 1-м этаже — по обе стороны от центральной лестницы.", app.markdown[-1].value)
+        self.assertIn("Источник: база знаний навигатора.", app.markdown[-1].value)
         self.assertEqual(2, self.model.invoke.call_count)
         prompt = self.model.invoke.call_args.args[0][-1].content
         self.assertIn(QUESTION, prompt)

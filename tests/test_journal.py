@@ -12,7 +12,7 @@ from langchain_core.documents import Document
 from streamlit.testing.v1 import AppTest
 
 from bmstu_navigation_agent import journal
-from bmstu_navigation_agent.agent import run_request
+from bmstu_navigation_agent.agent import MODEL_UNAVAILABLE, run_request
 from bmstu_navigation_agent.handoff import HandoffQueueError
 from bmstu_navigation_agent.journal import Event
 from bmstu_navigation_agent.openrouter import ModelRequestError, RequestClassification
@@ -39,8 +39,9 @@ class JournalTest(unittest.TestCase):
         ):
             run_request({"question": "Справка. Мой email student@example.com"}, "answered")
             run_request({"question": "Какая столица у Франции?"}, "refused")
-            with self.assertRaises(ModelRequestError):
-                run_request({"question": "Где туалеты?"}, "failed")
+            failed = run_request({"question": "Где туалеты?"}, "failed")
+
+        self.assertEqual(MODEL_UNAVAILABLE, failed["answer"])
 
         events = journal.read_events()
         self.assertEqual([

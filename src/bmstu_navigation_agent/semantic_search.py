@@ -10,7 +10,9 @@ from langchain_openai import OpenAIEmbeddings
 from openai import APIError
 
 from bmstu_navigation_agent import openrouter
+from bmstu_navigation_agent.model_budget import call_model, remaining_seconds
 from bmstu_navigation_agent.openrouter import ModelRequestError, OpenRouterSettings
+from bmstu_navigation_agent.request_policy import redact_sensitive
 
 
 INDEX_LOCK = Lock()
@@ -28,21 +30,29 @@ def _load_or_build_index(
         api_key=settings.api_key,
         base_url="https://openrouter.ai/api/v1",
         check_embedding_ctx_length=False,
-        request_timeout=15,
+        request_timeout=remaining_seconds(),
         max_retries=0,
     )
-    with INDEX_LOCK:
+    if not INDEX_LOCK.acquire(timeout=remaining_seconds()):
+        raise ModelRequestError("Истекло время ожидания поискового индекса.")
+    try:
         try:
             return InMemoryVectorStore.load(str(path), embeddings)
         except (FileNotFoundError, ValueError):
             store = InMemoryVectorStore(embeddings)
-            store.add_documents(documents)
+            sanitized = [
+                document.model_copy(update={"page_content": redact_sensitive(document.page_content, settings.api_key)})
+                for document in documents
+            ]
+            call_model(lambda: store.add_documents(sanitized))
             path.parent.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=path.parent) as directory:
                 temporary_path = Path(directory) / path.name
                 store.dump(str(temporary_path))
                 temporary_path.replace(path)
             return store
+    finally:
+        INDEX_LOCK.release()
 
 
 def search_documents(
@@ -62,7 +72,8 @@ def search_documents(
     fingerprint = hashlib.sha256(repr((settings.embedding_model, source_text)).encode("utf-8")).hexdigest()
     try:
         index = _load_or_build_index(index_dir / f"{fingerprint}.json", documents, settings)
-        return index.similarity_search(question, k=limit, filter=filter_document)
+        sanitized_question = redact_sensitive(question, settings.api_key)
+        return call_model(lambda: index.similarity_search(sanitized_question, k=limit, filter=filter_document))
     except APIError as error:
         raise ModelRequestError("OpenRouter не смог получить эмбеддинги для семантического поиска.") from error
     except OSError as error:

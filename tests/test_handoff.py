@@ -67,7 +67,7 @@ class HandoffTest(unittest.TestCase):
         self.knowledge.return_value = [Document(page_content="Вопрос: Где 323?\nОтвет: На третьем этаже.")]
         self.model.invoke.side_effect = [
             model_message(category="location", room_number="323", building="ГУК"),
-            model_message(status="answered", answer="На третьем этаже."),
+            model_message(status="answered", selected_records=[1]),
         ]
         matches = [Room("ГУК", None, "3", sources=["план PDF"]), Room("ГУК", None, "4", sources=["официальная схема"])]
         with patch("bmstu_navigation_agent.agent.find_rooms", return_value=matches):
@@ -84,7 +84,7 @@ class HandoffTest(unittest.TestCase):
         ]
         self.model.invoke.side_effect = [
             model_message(category="reference"),
-            model_message(status="conflict", answer=None, conflicting_records=[1, 2]),
+            model_message(status="conflict", selected_records=[], conflicting_records=[1, 2]),
         ]
         result = agent_graph.invoke({"question": "Когда открывается библиотека?"})
 

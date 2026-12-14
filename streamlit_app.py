@@ -6,8 +6,9 @@ from bmstu_navigation_agent.agent import AgentState, run_request
 from bmstu_navigation_agent.handoff import HandoffQueueError
 from bmstu_navigation_agent.journal import JournalError, export_csv, read_events, summarize
 from bmstu_navigation_agent.knowledge import KnowledgeBaseError
-from bmstu_navigation_agent.openrouter import ModelRequestError, load_settings
+from bmstu_navigation_agent.openrouter import load_settings
 from bmstu_navigation_agent.places import PlaceIndexError
+from bmstu_navigation_agent.request_policy import redact_sensitive
 from bmstu_navigation_agent.rooms import RoomIndexError
 
 
@@ -30,9 +31,10 @@ ACTIVITY_LABELS = {
     "refused": "Отказ",
     "handoff": "Передача дежурному",
     "model_error": "Сбой модели",
+    "answered_model_error": "Ответ из базы при сбое модели",
     "error": "Ошибка обработки",
 }
-SETUP_MESSAGE = "Для работы навигатора задайте ключ `OPENROUTER_API_KEY` в файле `.env`."
+SETUP_MESSAGE = "Поиск через модель можно включить, задав `OPENROUTER_API_KEY` в файле `.env`."
 
 
 def reset_dialog() -> None:
@@ -43,7 +45,11 @@ def reset_dialog() -> None:
 
 
 def submit_clarification() -> None:
-    st.session_state.clarification_to_send = st.session_state.clarification_text.strip()
+    settings = load_settings()
+    st.session_state.clarification_to_send = redact_sensitive(
+        st.session_state.clarification_text.strip(), settings.api_key if settings else "",
+    )
+    st.session_state.clarification_text = ""
 
 
 def show_journal_report() -> None:
@@ -75,15 +81,16 @@ def show_journal_report() -> None:
 def main() -> None:
     st.set_page_config(page_title="Навигатор по кампусу МГТУ", page_icon="🧭")
     st.title("Навигатор по кампусу МГТУ")
-    st.caption("Ответы по базе знаний и поиск мест основного кампуса")
-    configured = load_settings() is not None
-    if not configured:
+    st.caption("Ответы по базе знаний и поиск мест основного кампуса. Не указывайте личные данные.")
+    settings = load_settings()
+    api_key = settings.api_key if settings else ""
+    if settings is None:
         st.info(SETUP_MESSAGE)
 
     history = st.session_state.setdefault("classification_messages", [])
-    placeholder = "Задайте вопрос о кампусе или введите /report" if configured else "Введите /report для просмотра журнала"
+    placeholder = "Задайте вопрос о кампусе или введите /report"
     prompt = st.chat_input(placeholder, max_chars=700)
-    question = (prompt or "").strip()
+    question = redact_sensitive((prompt or "").strip(), api_key)
     pending_request = st.session_state.get("pending_request")
     clarification = st.session_state.pop("clarification_to_send", "")
     request: AgentState | None = None
@@ -104,11 +111,14 @@ def main() -> None:
             answer = result.get("answer") or CATEGORY_LABELS.get(category, SETUP_MESSAGE)
             if result.get("needs_clarification"):
                 st.session_state.pending_request = (case_id, request["question"])
-            else:
+            elif not result.get("model_failed") or result.get("knowledge_found"):
                 st.session_state.pop("pending_request", None)
-        except (JournalError, HandoffQueueError, KnowledgeBaseError, ModelRequestError, PlaceIndexError, RoomIndexError) as error:
+        except (JournalError, HandoffQueueError, KnowledgeBaseError, PlaceIndexError, RoomIndexError) as error:
             answer = str(error)
-        history.extend([("user", request.get("clarification", request["question"])), ("assistant", answer)])
+        history.extend([
+            ("user", request.get("clarification", request["question"])),
+            ("assistant", redact_sensitive(answer, api_key)),
+        ])
 
     st.button("Новый диалог", on_click=reset_dialog, disabled=not (history or st.session_state.get("show_report")))
 
@@ -119,7 +129,7 @@ def main() -> None:
             else:
                 st.markdown(message)
 
-    if st.session_state.get("pending_request") and configured:
+    if st.session_state.get("pending_request") and settings is not None:
         with st.form("clarification", clear_on_submit=True):
             st.text_input("Добавьте детали к предыдущему вопросу", key="clarification_text", max_chars=700)
             st.form_submit_button("Отправить уточнение", on_click=submit_clarification)

@@ -33,10 +33,7 @@ class RoomSearchTest(unittest.TestCase):
         ]))
 
     def test_chat_falls_back_to_the_map_after_the_knowledge_base(self):
-        self.model.invoke.side_effect = [
-            model_message(category="location", room_number="0504", building="ГУК", wing=None),
-            model_message(status="not_found", answer=None),
-        ]
+        self.model.invoke.return_value = model_message(category="location", room_number="0504", building="ГУК", wing=None)
         question = "Как пройти к аудитории 504?"
         app = AppTest.from_file(str(PROJECT / "streamlit_app.py")).run()
         app.chat_input[0].set_value(question).run()
@@ -46,7 +43,7 @@ class RoomSearchTest(unittest.TestCase):
         self.assertIn("УЛК, этаж 5", app.markdown[-1].value)
         self.assertIn("план PDF, с. 7", app.markdown[-1].value)
         self.knowledge.assert_called_once_with(question)
-        self.assertEqual(2, self.model.invoke.call_count)
+        self.model.invoke.assert_called_once()
 
     def test_chat_uses_explicit_building_and_ignores_null_wing(self):
         self.model.invoke.return_value = model_message(category="location", room_number="0504", building="УЛК", wing="none")
@@ -89,16 +86,15 @@ class RoomSearchTest(unittest.TestCase):
         self.assertEqual(2, self.model.invoke.call_count)
 
     def test_confirmed_knowledge_answer_takes_priority(self):
-        answer = "Поднимитесь на пятый этаж южного крыла ГУК."
         self.model.invoke.side_effect = [
             model_message(category="location", room_number="501ю", building="ГУК", wing=None),
-            model_message(status="answered", answer=answer),
+            model_message(status="answered", selected_records=[1]),
         ]
 
         with patch("bmstu_navigation_agent.agent.describe_room_search") as lookup:
             result = agent_graph.invoke({"question": "Как дойти до 501ю в ГУК?"})
 
-        self.assertEqual(answer, result["answer"])
+        self.assertIn("Поднимитесь на 5-й этаж южного крыла ГУК.", result["answer"])
         self.knowledge.assert_called_once_with("Как дойти до 501ю в ГУК?")
         lookup.assert_not_called()
 

@@ -3,6 +3,7 @@ from pathlib import Path
 
 from langchain_core.documents import Document
 
+from bmstu_navigation_agent.request_policy import redact_sensitive
 from bmstu_navigation_agent.semantic_search import SemanticIndexError, search_documents
 
 
@@ -30,15 +31,34 @@ def parse_knowledge(text: str) -> list[Document]:
     return documents
 
 
-def search_knowledge(question: str) -> list[Document]:
+def _read_knowledge_text() -> str:
     try:
-        text = KNOWLEDGE_PATH.read_text(encoding="utf-8-sig")
+        return KNOWLEDGE_PATH.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return []
+        return ""
     except (OSError, UnicodeError) as error:
         raise KnowledgeBaseError("Не удалось прочитать файл базы знаний.") from error
 
+
+def search_knowledge(question: str) -> list[Document]:
+    text = _read_knowledge_text()
     try:
         return search_documents(question, parse_knowledge(text), text, INDEX_DIR, limit=CONTEXT_LIMIT)
     except SemanticIndexError as error:
         raise KnowledgeBaseError("Не удалось загрузить или сохранить индекс базы знаний.") from error
+
+
+def _normalize_question(text: str) -> str:
+    return " ".join(text.casefold().replace("ё", "е").split()).rstrip("?!. ")
+
+
+def find_exact_knowledge_answer(question: str) -> str | None:
+    target = _normalize_question(question)
+    answers = set()
+    for document in parse_knowledge(_read_knowledge_text()):
+        stored_question, _, answer = document.page_content.partition("\nОтвет: ")
+        if _normalize_question(stored_question.removeprefix("Вопрос: ")) == target:
+            answers.add(answer)
+    if len(answers) == 1:
+        return redact_sensitive(answers.pop())
+    return None
