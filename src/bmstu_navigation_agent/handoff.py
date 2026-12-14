@@ -38,12 +38,14 @@ def enqueue_handoff(
                 ON CONFLICT (case_id) DO NOTHING RETURNING id
             """, (case_id, reason, description)).fetchone()
             if row is None:
-                return connection.execute("SELECT id FROM handoff_queue WHERE case_id = ?", (case_id,)).fetchone()[0]
-            if request_journal is not None:
-                journal.append_events(connection, [*request_journal.events, request_journal.event("handoff")])
-            return row[0]
+                row = connection.execute("SELECT id FROM handoff_queue WHERE case_id = ?", (case_id,)).fetchone()
+            elif request_journal is not None:
+                journal.stage_handoff(connection, request_journal)
     except (OSError, sqlite3.Error) as error:
         raise HandoffQueueError("Не удалось передать обращение дежурному. Попробуйте ещё раз позже.") from error
+    if request_journal is not None:
+        journal.save_events([])
+    return row[0]
 
 
 def main() -> None:

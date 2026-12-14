@@ -1,4 +1,5 @@
 import csv
+import json
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterator
@@ -7,10 +8,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
 
 DATABASE_PATH = Path(".runtime/agent.sqlite3")
+TEXT_JOURNAL_VERSION = 1
 UNKNOWN_CATEGORY = "unknown"
 
 
@@ -38,22 +41,42 @@ class RequestJournal:
         self.events.append(self.event(activity))
 
 
-def append_events(connection: sqlite3.Connection, events: list[Event]) -> None:
-    """Append events inside the caller's transaction."""
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS journal_events (
-            id INTEGER PRIMARY KEY,
-            case_id TEXT NOT NULL,
-            activity TEXT NOT NULL,
-            timestamp TEXT NOT NULL,
-            category TEXT NOT NULL
-        )
-    """)
-    # F6 (самостоятельная работа): подключить хэш-цепочку в точке записи журнала.
-    connection.executemany(
-        "INSERT INTO journal_events (case_id, activity, timestamp, category) VALUES (?, ?, ?, ?)",
-        events,
-    )
+def journal_path() -> Path:
+    return DATABASE_PATH.with_name("journal.txt")
+
+
+def _encode_events(events: list[Event]) -> str:
+    return "".join(json.dumps(event._asdict(), ensure_ascii=False) + "\n" for event in events)
+
+
+def _decode_events(text: str) -> list[Event]:
+    events = []
+    for number, line in enumerate(StringIO(text), start=1):
+        try:
+            record = json.loads(line)
+            values = [record[field] for field in Event._fields]
+            if not all(isinstance(value, str) for value in values):
+                raise ValueError("Invalid event fields")
+            event = Event(*values)
+            datetime.fromisoformat(event.timestamp)
+        except (KeyError, TypeError, ValueError) as error:
+            raise JournalError(f"Неверный формат записи журнала в строке {number}.") from error
+        events.append(event)
+    return events
+
+
+def append_events(path: Path, events: list[Event]) -> None:
+    """Publish a complete batch while the caller holds the SQLite writer lock."""
+    previous = path.read_bytes() if path.exists() else b""
+    if previous and not previous.endswith(b"\n"):
+        previous += b"\n"
+    # F6 (самостоятельная работа): подключить хэш-цепочку для новых записей здесь.
+    batch = _encode_events(events).encode("utf-8")
+    with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temporary:
+        temporary.write(previous)
+        temporary.write(batch)
+        temporary.close()
+        Path(temporary.name).replace(path)
 
 
 @contextmanager
@@ -65,28 +88,66 @@ def write_transaction() -> Iterator[sqlite3.Connection]:
         yield connection
 
 
+def stage_handoff(connection: sqlite3.Connection, request: RequestJournal) -> None:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS pending_handoff_events (
+            case_id TEXT PRIMARY KEY,
+            payload TEXT NOT NULL
+        )
+    """)
+    connection.execute(
+        "INSERT INTO pending_handoff_events (case_id, payload) VALUES (?, ?)",
+        (request.case_id, _encode_events([*request.events, request.event("handoff")])),
+    )
+
+
+def _sync_journal(connection: sqlite3.Connection) -> Path:
+    path = journal_path()
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not path.exists():
+        if version >= TEXT_JOURNAL_VERSION:
+            raise JournalError("Файл журнала journal.txt отсутствует.")
+        legacy = []
+        if "events" in tables:
+            legacy.extend(connection.execute("SELECT case_id, activity, timestamp, category FROM events ORDER BY rowid"))
+        if "journal_events" in tables:
+            legacy.extend(connection.execute("SELECT case_id, activity, timestamp, category FROM journal_events ORDER BY id"))
+        append_events(path, [Event(*row) for row in legacy])
+    if version < TEXT_JOURNAL_VERSION:
+        connection.execute(f"PRAGMA user_version = {TEXT_JOURNAL_VERSION}")
+
+    if "pending_handoff_events" in tables:
+        pending = connection.execute("SELECT case_id, payload FROM pending_handoff_events ORDER BY rowid").fetchall()
+        if pending:
+            events = _decode_events(path.read_text(encoding="utf-8-sig"))
+            recorded = {event.case_id for event in events if event.activity == "handoff"}
+            for case_id, payload in pending:
+                # A restart after publishing the file can leave the batch pending in SQLite.
+                if case_id not in recorded:
+                    append_events(path, _decode_events(payload))
+                connection.execute("DELETE FROM pending_handoff_events WHERE case_id = ?", (case_id,))
+    return path
+
+
 def save_events(events: list[Event]) -> None:
     try:
         with write_transaction() as connection:
-            append_events(connection, events)
-    except (OSError, sqlite3.Error) as error:
+            path = _sync_journal(connection)
+            if events:
+                append_events(path, events)
+    except (OSError, UnicodeError, sqlite3.Error) as error:
         raise JournalError("Не удалось записать события в журнал.") from error
 
 
 def read_events() -> list[Event]:
+    if not DATABASE_PATH.exists() and not journal_path().exists():
+        return []
     try:
-        uri = f"{DATABASE_PATH.resolve().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, autocommit=False)) as connection:
-            tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            rows = []
-            if "events" in tables:
-                rows.extend(connection.execute("SELECT case_id, activity, timestamp, category FROM events ORDER BY rowid"))
-            if "journal_events" in tables:
-                rows.extend(connection.execute("SELECT case_id, activity, timestamp, category FROM journal_events ORDER BY id"))
-            return [Event(*row) for row in rows]
-    except (OSError, sqlite3.Error) as error:
-        if not DATABASE_PATH.exists():
-            return []
+        with write_transaction() as connection:
+            path = _sync_journal(connection)
+            return _decode_events(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, sqlite3.Error) as error:
         raise JournalError("Не удалось прочитать журнал событий.") from error
 
 

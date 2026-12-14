@@ -57,16 +57,9 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(["case_id", "activity", "timestamp", "category"], reader.fieldnames)
         self.assertEqual(len(events), len(list(reader)))
 
-    def test_handoff_and_journal_roll_back_together(self):
-        append_events = journal.append_events
-
-        def fail_handoff(connection, events):
-            if events[-1].activity == "handoff":
-                raise sqlite3.OperationalError("test")
-            append_events(connection, events)
-
+    def test_handoff_rolls_back_if_staging_its_events_fails(self):
         with (
-            patch.object(journal, "append_events", side_effect=fail_handoff),
+            patch.object(journal, "stage_handoff", side_effect=sqlite3.OperationalError("test")),
             patch("bmstu_navigation_agent.agent.classify_and_extract", return_value=RequestClassification("complaint", None, None)),
         ):
             with self.assertRaises(HandoffQueueError):
@@ -75,6 +68,36 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(["received", "classified", "error"], [event.activity for event in journal.read_events()])
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'handoff_queue'").fetchone())
+
+    def test_handoff_recovers_from_a_failed_file_write_and_can_be_retried(self):
+        append_events = journal.append_events
+
+        def fail_publication(path, events):
+            if events and events[-1].activity == "handoff":
+                raise OSError("test")
+            append_events(path, events)
+
+        with patch("bmstu_navigation_agent.agent.classify_and_extract", return_value=RequestClassification("complaint", None, None)):
+            with patch.object(journal, "append_events", side_effect=fail_publication):
+                with self.assertRaises(journal.JournalError):
+                    run_request({"question": "На карте ошибка"}, "complaint")
+
+            self.assertEqual("", journal.journal_path().read_text(encoding="utf-8"))
+            result = run_request({"question": "На карте ошибка"}, "complaint")
+
+        self.assertEqual(1, result["handoff_number"])
+        self.assertEqual(["received", "classified", "handoff"], [event.activity for event in journal.read_events()])
+
+    def test_recovery_recognizes_an_already_published_handoff(self):
+        request = journal.RequestJournal("complaint", "complaint")
+        request.record("classified")
+        journal.save_events([*request.events, request.event("handoff")])
+        with journal.write_transaction() as connection:
+            journal.stage_handoff(connection, request)
+
+        self.assertEqual(["classified", "handoff"], [event.activity for event in journal.read_events()])
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM pending_handoff_events").fetchone()[0])
 
     def test_concurrent_and_retried_handoffs_keep_distinct_cases(self):
         def complain(case_id):
@@ -100,6 +123,12 @@ class JournalTest(unittest.TestCase):
                 )
             """)
             connection.execute("INSERT INTO events VALUES ('old', '2026-12-01T10:00:00+00:00', 'location', 'handoff')")
+            connection.execute("""
+                CREATE TABLE journal_events (
+                    id INTEGER PRIMARY KEY, case_id TEXT, activity TEXT, timestamp TEXT, category TEXT
+                )
+            """)
+            connection.execute("INSERT INTO journal_events VALUES (1, 'other', 'answered', '2026-12-02T10:00:00+00:00', 'reference')")
         journal.save_events([
             Event("first", "received", "2026-12-14T10:00:00+00:00", "unknown"),
             Event("second", "received", "2026-12-14T10:00:01+00:00", "unknown"),
@@ -110,9 +139,38 @@ class JournalTest(unittest.TestCase):
         ])
 
         report = journal.summarize(journal.read_events())
-        self.assertEqual({"location": 2, "reference": 1}, dict(report.cases_by_category))
+        self.assertEqual({"location": 2, "reference": 2}, dict(report.cases_by_category))
         self.assertEqual({"location": 2}, dict(report.handoffs_by_category))
         self.assertEqual(journal.Transition("classified", "handoff", 9.0, 1), report.slowest_transition)
+        self.assertEqual(8, len(journal.journal_path().read_text(encoding="utf-8").splitlines()))
+
+    def test_report_reads_a_manual_edit_and_appending_preserves_it(self):
+        journal.save_events([Event("first", "answered", "2026-12-14T10:00:00+00:00", "reference")])
+        path = journal.journal_path()
+        path.write_text(path.read_text(encoding="utf-8").replace('"answered"', '"handoff"'), encoding="utf-8")
+        edited = path.read_bytes()
+        journal.save_events([Event("second", "refused", "2026-12-14T10:00:02+00:00", "off_topic")])
+
+        self.assertTrue(path.read_bytes().startswith(edited))
+        events = journal.read_events()
+        self.assertEqual(["handoff", "refused"], [event.activity for event in events])
+        self.assertEqual({"reference": 1}, dict(journal.summarize(events).handoffs_by_category))
+
+    def test_malformed_json_reports_the_line_number(self):
+        journal.save_events([Event("first", "answered", "2026-12-14T10:00:00+00:00", "reference")])
+        with journal.journal_path().open("a", encoding="utf-8") as output:
+            output.write("{\n")
+
+        with self.assertRaisesRegex(journal.JournalError, "в строке 2"):
+            journal.read_events()
+
+    def test_missing_file_after_migration_is_reported(self):
+        journal.save_events([Event("first", "answered", "2026-12-14T10:00:00+00:00", "reference")])
+        path = journal.journal_path()
+        path.rename(path.with_name("backup.txt"))
+
+        with self.assertRaisesRegex(journal.JournalError, r"Файл журнала journal\.txt отсутствует"):
+            journal.read_events()
 
     def test_report_command_works_without_a_model_key_and_does_not_log_itself(self):
         journal.save_events([Event("old", "handoff", "2026-12-14T10:00:00+00:00", "complaint")])
