@@ -34,8 +34,10 @@ class JournalTest(unittest.TestCase):
                 RequestClassification("off_topic", None, None),
                 ModelRequestError("Ошибка подключения к модели"),
             ]),
-            patch("bmstu_navigation_agent.agent.search_knowledge", return_value=[Document(page_content="Справка")]),
-            patch("bmstu_navigation_agent.agent.answer_from_knowledge", return_value="Справочный ответ"),
+            patch("bmstu_navigation_agent.agent.search_knowledge", return_value=[
+                Document(page_content="Вопрос: Где гардероб?\nОтвет: Гардероб в вестибюле.")
+            ]),
+            patch("bmstu_navigation_agent.agent.select_knowledge_records", return_value={1}),
         ):
             run_request({"question": "Справка. Мой email student@example.com"}, "answered")
             run_request({"question": "Какая столица у Франции?"}, "refused")

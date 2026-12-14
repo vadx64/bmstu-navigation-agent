@@ -5,7 +5,7 @@ import streamlit as st
 from bmstu_navigation_agent.agent import AgentState, run_request
 from bmstu_navigation_agent.handoff import HandoffQueueError
 from bmstu_navigation_agent.journal import JournalError, export_csv, read_events, summarize
-from bmstu_navigation_agent.knowledge import KnowledgeBaseError
+from bmstu_navigation_agent.knowledge import KnowledgeBaseError, read_knowledge_source
 from bmstu_navigation_agent.openrouter import load_settings
 from bmstu_navigation_agent.places import PlaceIndexError
 from bmstu_navigation_agent.request_policy import redact_sensitive
@@ -78,12 +78,31 @@ def show_journal_report() -> None:
     st.download_button("Скачать журнал CSV", data=export_csv(events), file_name="journal.csv", mime="text/csv")
 
 
+def show_knowledge_source(source_id: str, api_key: str) -> None:
+    st.button("К чату", on_click=st.query_params.clear)
+    try:
+        entry = read_knowledge_source(source_id, api_key)
+    except KnowledgeBaseError as error:
+        st.error(str(error))
+        return
+    if entry is None:
+        st.info("Запись базы знаний не найдена. Возможно, база была обновлена.")
+        return
+    st.subheader(entry.question)
+    st.caption("База знаний навигатора · knowledge_base.md")
+    st.markdown(entry.answer)
+
+
 def main() -> None:
     st.set_page_config(page_title="Навигатор по кампусу МГТУ", page_icon="🧭")
     st.title("Навигатор по кампусу МГТУ")
-    st.caption("Ответы по базе знаний и поиск мест основного кампуса. Не указывайте личные данные.")
     settings = load_settings()
     api_key = settings.api_key if settings else ""
+    if source_id := st.query_params.get("source"):
+        show_knowledge_source(source_id, api_key)
+        return
+
+    st.caption("Ответы по базе знаний и поиск мест основного кампуса. Не указывайте личные данные.")
     if settings is None:
         st.info(SETUP_MESSAGE)
 

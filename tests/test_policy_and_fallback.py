@@ -93,6 +93,7 @@ class PolicyAndFallbackTest(unittest.TestCase):
 
         self.assertFalse(app.exception)
         self.assertIn(ANSWER, app.markdown[-1].value)
+        self.assertIn(f"[«{QUESTION}»](?source=", app.markdown[-1].value)
         self.assertNotIn("test diagnostic", app.markdown[-1].value)
         self.assertEqual(["received", "model_error", "answered_model_error"], [e.activity for e in journal.read_events()])
 

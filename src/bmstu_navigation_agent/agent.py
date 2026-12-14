@@ -7,15 +7,21 @@ from langgraph.runtime import Runtime
 
 from bmstu_navigation_agent.handoff import HANDOFF_REASONS, HandoffQueueError, enqueue_handoff
 from bmstu_navigation_agent.journal import UNKNOWN_CATEGORY, JournalError, RequestJournal, save_events
-from bmstu_navigation_agent.knowledge import KNOWLEDGE_BUILDING, KnowledgeBaseError, find_exact_knowledge_answer, search_knowledge
+from bmstu_navigation_agent.knowledge import (
+    KNOWLEDGE_BUILDING,
+    KnowledgeBaseError,
+    find_exact_knowledge_record,
+    format_knowledge_answer,
+    search_knowledge,
+)
 from bmstu_navigation_agent.model_budget import model_budget
 from bmstu_navigation_agent.openrouter import (
     NO_KNOWLEDGE_ANSWER,
     QUESTION_TOKEN,
     ModelRequestError,
     SourceConflict,
-    answer_from_knowledge,
     classify_and_extract,
+    select_knowledge_records,
 )
 from bmstu_navigation_agent.places import NO_PLACE_ANSWER, PlaceIndexError, describe_place_search
 from bmstu_navigation_agent.request_policy import POLICY_REFUSAL, redact_sensitive, violates_request_policy
@@ -30,7 +36,11 @@ NODE_ACTIVITIES = {
     "lookup_place": "place_checked",
 }
 MODEL_UNAVAILABLE = "Навигатор временно недоступен. Попробуйте задать вопрос позже."
-KNOWLEDGE_SOURCE = "Источник: база знаний навигатора."
+OFF_TOPIC_ANSWER = (
+    "Этот вопрос выходит за рамки навигатора. Я помогаю искать аудитории, корпуса и другие места "
+    "основного кампуса МГТУ в Москве, отвечаю на справочные вопросы и принимаю сообщения об ошибках карты. "
+    "Например, спросите «Где аудитория 501 в УЛК?» или «Где столовая?»."
+)
 
 
 class AgentState(TypedDict):
@@ -62,6 +72,8 @@ def classify_request(state: AgentState) -> dict[str, str | RoomQuery | None]:
     classification = classify_and_extract(question)
     if classification is None:
         return {"category": None}
+    if classification.category == "off_topic":
+        return {"category": "off_topic", "answer": OFF_TOPIC_ANSWER}
     update: dict[str, str | RoomQuery | None] = {"category": classification.category}
     if classification.building:
         update["building"] = classification.building
@@ -83,19 +95,22 @@ def retrieve_knowledge(state: AgentState) -> dict[str, list[Document]]:
 
 
 def answer_request(state: AgentState) -> dict[str, str | bool]:
-    context = [document.page_content for document in state["knowledge"]]
+    documents = state["knowledge"]
     if room := state.get("room"):
         number = room.number.casefold()
-        context = [
-            record for record in context
-            if number in QUESTION_TOKEN.findall(record.partition("\nОтвет: ")[0].casefold())
+        documents = [
+            document for document in documents
+            if number in QUESTION_TOKEN.findall(document.page_content.partition("\nОтвет: ")[0].casefold())
         ]
     try:
-        answer = answer_from_knowledge(question_with_clarification(state), context)
+        selected = select_knowledge_records(
+            question_with_clarification(state), [document.page_content for document in documents],
+        )
     except SourceConflict:
         return {"handoff_reason": "conflict"}
+    answer = format_knowledge_answer([documents[index - 1] for index in sorted(selected)])
     return {
-        "answer": f"{answer}\n\n{KNOWLEDGE_SOURCE}" if answer else NO_KNOWLEDGE_ANSWER,
+        "answer": answer or NO_KNOWLEDGE_ANSWER,
         "knowledge_found": answer is not None,
         "needs_clarification": answer is None and state["category"] == "reference" and "room" not in state,
     }
@@ -189,15 +204,16 @@ agent_graph = build_graph()
 def model_fallback(result: AgentState, request_journal: RequestJournal) -> AgentState:
     request_journal.record("model_error")
     try:
-        answer = find_exact_knowledge_answer(question_with_clarification(result))
+        record = find_exact_knowledge_record(question_with_clarification(result))
     except KnowledgeBaseError:
-        answer = None
+        record = None
+    answer = format_knowledge_answer([record]) if record else None
     if answer:
         request_journal.record("answered_model_error")
     save_events(request_journal.events)
     result.setdefault("category", None)
     result.update({
-        "answer": f"{answer}\n\n{KNOWLEDGE_SOURCE}" if answer else MODEL_UNAVAILABLE,
+        "answer": answer or MODEL_UNAVAILABLE,
         "knowledge_found": answer is not None,
         "needs_clarification": False,
         "model_failed": True,

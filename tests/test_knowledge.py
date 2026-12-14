@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
 from bmstu_navigation_agent.agent import agent_graph
-from bmstu_navigation_agent.knowledge import parse_knowledge, search_knowledge
+from bmstu_navigation_agent.knowledge import format_knowledge_answer, parse_knowledge, search_knowledge
 from bmstu_navigation_agent.openrouter import NO_KNOWLEDGE_ANSWER, OpenRouterSettings
 
 
@@ -79,7 +80,9 @@ class KnowledgeTest(unittest.TestCase):
 
         self.assertFalse(app.exception)
         self.assertIn("1. На 1-м этаже — по обе стороны от центральной лестницы.", app.markdown[-1].value)
-        self.assertIn("Источник: база знаний навигатора.", app.markdown[-1].value)
+        self.assertIn("Источник — база знаний навигатора.", app.markdown[-1].value)
+        self.assertIn(f"[«{TOILET_QUESTION}»](?source=", app.markdown[-1].value)
+        self.assertEqual(1, app.markdown[-1].value.count("?source="))
         self.assertEqual(2, self.model.invoke.call_count)
         prompt = self.model.invoke.call_args.args[0][-1].content
         self.assertIn(QUESTION, prompt)
@@ -87,6 +90,18 @@ class KnowledgeTest(unittest.TestCase):
         self.assertIn("по обе стороны от центральной лестницы", prompt)
         self.assertNotIn(IRRELEVANT_RECORD, prompt)
         self.assertEqual(3, prompt.count("\nОтвет: "))
+
+        source_id = re.search(r"\?source=([0-9a-f]+)", app.markdown[-1].value)[1]
+        app.query_params["source"] = source_id
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(TOILET_QUESTION, app.subheader[-1].value)
+        self.assertIn("по обе стороны от центральной лестницы", app.markdown[-1].value)
+        self.assertEqual(2, self.model.invoke.call_count)
+
+        app.button[0].click().run()
+        self.assertFalse(app.exception)
+        self.assertIn("?source=", app.markdown[-1].value)
 
     def test_empty_knowledge_does_not_request_embeddings_or_an_answer(self):
         self.knowledge_path.write_text("", encoding="utf-8")
@@ -98,3 +113,16 @@ class KnowledgeTest(unittest.TestCase):
         self.embedder.embed_documents.assert_not_called()
         self.embedder.embed_query.assert_not_called()
         self.model.invoke.assert_called_once()
+
+    def test_multiple_sources_preserve_order_and_escape_markdown_in_the_title(self):
+        documents = parse_knowledge(
+            "Вопрос: Где гардероб?\nОтвет: В вестибюле.\n\n"
+            "Вопрос: Где вход [Б]?\nОтвет: Со двора."
+        )
+
+        answer = format_knowledge_answer([documents[1], documents[0], documents[1]])
+
+        self.assertTrue(answer.startswith("Со двора.\n\nВ вестибюле."))
+        self.assertIn("Источники — база знаний навигатора.", answer)
+        self.assertIn(r"[«Где вход \[Б\]?»](?source=", answer)
+        self.assertEqual(2, answer.count("?source="))

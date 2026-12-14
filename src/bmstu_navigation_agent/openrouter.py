@@ -272,9 +272,9 @@ def classify_question(question: str) -> str | None:
     return classification.category if classification is not None else None
 
 
-def answer_from_knowledge(question: str, context: list[str]) -> str | None:
+def select_knowledge_records(question: str, context: list[str]) -> set[int]:
     if not context:
-        return None
+        return set()
     settings = load_settings()
     if settings is None:
         raise ModelRequestError("Для ответа по базе знаний задайте ключ OPENROUTER_API_KEY.")
@@ -289,12 +289,11 @@ def answer_from_knowledge(question: str, context: list[str]) -> str | None:
             raise ModelRequestError("Модель не указала две противоречащие записи базы знаний.")
         raise SourceConflict
     if result.get("status") == "not_found":
-        return None
+        return set()
     if result.get("status") == "answered":
         selected = _record_numbers(result.get("selected_records"), len(context))
-        answers = [context[index - 1].partition("\nОтвет: ")[2].strip() for index in sorted(selected)]
-        if answers and all(answers):
-            return "\n\n".join(dict.fromkeys(redact_sensitive(answer, settings.api_key) for answer in answers))
+        if selected:
+            return selected
     raise ModelRequestError("Модель не вернула результат поиска по базе знаний.")
 
 

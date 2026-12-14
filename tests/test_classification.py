@@ -6,7 +6,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
-from bmstu_navigation_agent.agent import agent_graph
+from bmstu_navigation_agent.agent import OFF_TOPIC_ANSWER, agent_graph
 from bmstu_navigation_agent.openrouter import ModelRequestError, OpenRouterSettings, classify_question
 
 
@@ -55,7 +55,7 @@ class ClassificationTest(unittest.TestCase):
 
         result = agent_graph.invoke({"question": question})
 
-        self.assertEqual({"question": question, "category": "off_topic"}, result)
+        self.assertEqual({"question": question, "category": "off_topic", "answer": OFF_TOPIC_ANSWER}, result)
         self.search.assert_not_called()
         self.model.invoke.assert_called_once()
 

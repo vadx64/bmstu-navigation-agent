@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
 from bmstu_navigation_agent import handoff, journal
-from bmstu_navigation_agent.agent import agent_graph
+from bmstu_navigation_agent.agent import OFF_TOPIC_ANSWER, agent_graph
 from bmstu_navigation_agent.openrouter import OpenRouterSettings
 from bmstu_navigation_agent.rooms import Room
 
@@ -161,7 +161,7 @@ class HandoffTest(unittest.TestCase):
         app.chat_input[0].set_value("Какая столица у Франции?").run()
 
         self.assertFalse(app.exception)
-        self.assertEqual("Вне темы", app.markdown[-1].value)
+        self.assertEqual(OFF_TOPIC_ANSWER, app.markdown[-1].value)
         self.assertFalse(app.text_input)
         self.assertEqual([], self.queue_records())
         self.assertEqual(("human", "Какая столица у Франции?"), self.model.invoke.call_args.args[0][-1])
