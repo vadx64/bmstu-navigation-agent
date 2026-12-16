@@ -252,7 +252,7 @@ def classify_and_extract(question: str) -> RequestClassification | None:
     question = redact_sensitive(question, settings.api_key)
 
     result = _invoke_result(
-        settings, [("system", CLASSIFICATION_PROMPT), ("human", question)], CLASSIFICATION_TOOL, max_tokens=128,
+        settings, [("system", CLASSIFICATION_PROMPT), ("human", question)], CLASSIFICATION_TOOL, max_tokens=1024,
     )
     category = result.get("category")
     if category not in CATEGORIES:
@@ -286,7 +286,7 @@ def select_knowledge_records(question: str, context: list[str]) -> set[int]:
         f"Запись {index}\n{redact_sensitive(record, settings.api_key)}" for index, record in enumerate(context, start=1)
     )
     messages = KNOWLEDGE_ANSWER_PROMPT.format_messages(question=redact_sensitive(question, settings.api_key), context=records)
-    result = _invoke_result(settings, messages, KNOWLEDGE_ANSWER_TOOL, max_tokens=128)
+    result = _invoke_result(settings, messages, KNOWLEDGE_ANSWER_TOOL, max_tokens=1024)
     if result.get("status") == "conflict":
         if len(_record_numbers(result.get("conflicting_records"), len(context))) < 2:
             raise ModelRequestError("Модель не указала две противоречащие записи базы знаний.")
@@ -316,7 +316,7 @@ def select_place_candidates(question: str, candidates: list[str]) -> set[int]:
         f"Запись {index}\n{redact_sensitive(record, settings.api_key)}" for index, record in enumerate(candidates, start=1)
     )
     messages = PLACE_SELECTION_PROMPT.format_messages(question=redact_sensitive(question, settings.api_key), candidates=records)
-    result = _invoke_result(settings, messages, PLACE_SELECTION_TOOL, max_tokens=128)
+    result = _invoke_result(settings, messages, PLACE_SELECTION_TOOL, max_tokens=1024)
     conflicting = _record_numbers(result.get("conflicting_records", []), len(candidates))
     if conflicting:
         if len(conflicting) < 2:

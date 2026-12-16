@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from time import monotonic
 
 
-MODEL_TIME_LIMIT = 14.0
+MODEL_TIME_LIMIT = 30.0
 _DEADLINE: ContextVar[float | None] = ContextVar("model_deadline", default=None)
 _WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="openrouter")
 
