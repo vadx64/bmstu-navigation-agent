@@ -199,6 +199,7 @@ def build_graph() -> CompiledStateGraph:
 
 
 agent_graph = build_graph()
+agent_graph.debug = True
 
 
 def model_fallback(result: AgentState, request_journal: RequestJournal) -> AgentState:

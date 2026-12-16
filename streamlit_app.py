@@ -4,13 +4,14 @@ import streamlit as st
 
 from bmstu_navigation_agent.agent import AgentState, run_request
 from bmstu_navigation_agent.handoff import HandoffQueueError
-from bmstu_navigation_agent.journal import JournalError, export_csv, read_events, summarize
-from bmstu_navigation_agent.knowledge import KnowledgeBaseError, read_knowledge_source
+from bmstu_navigation_agent.journal import (JournalError, JournalHasher,
+                                            export_csv, read_events, summarize)
+from bmstu_navigation_agent.knowledge import (KnowledgeBaseError,
+                                              read_knowledge_source)
 from bmstu_navigation_agent.openrouter import load_settings
 from bmstu_navigation_agent.places import PlaceIndexError
 from bmstu_navigation_agent.request_policy import redact_sensitive
 from bmstu_navigation_agent.rooms import RoomIndexError
-
 
 CATEGORY_LABELS = {
     "location": "Поиск места",
@@ -90,7 +91,7 @@ def show_knowledge_source(source_id: str, api_key: str) -> None:
         return
     st.subheader(entry.question)
     st.caption("База знаний навигатора · knowledge_base.md")
-    st.markdown(entry.answer)
+    st.markdown(entry.answer) 
 
 
 def main() -> None:
