@@ -16,7 +16,8 @@ from bmstu_navigation_agent.request_policy import MODEL_RULES, redact_sensitive
 from bmstu_navigation_agent.rooms import RoomQuery
 
 
-DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free"
+NEMOTRON_LIGHTNING_MODEL = "nvidia/nemotron-3.5-lightning"
+DEFAULT_MODEL = f"{NEMOTRON_LIGHTNING_MODEL}:free"
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 NO_KNOWLEDGE_ANSWER = "В базе знаний нет сведений, чтобы ответить на этот вопрос."
 CATEGORIES = ("location", "reference", "complaint", "off_topic")
@@ -163,7 +164,7 @@ def _invoke_result(
     model = ChatOpenRouter(
         model=settings.model, api_key=settings.api_key, timeout=max(1, int(remaining_seconds() * 1000)),
         max_retries=0, max_tokens=max_tokens,
-        reasoning={"enabled": False} if settings.model == DEFAULT_MODEL else None,
+        reasoning={"enabled": False} if settings.model in (NEMOTRON_LIGHTNING_MODEL, DEFAULT_MODEL) else None,
     )
     tool_name = result_tool["function"]["name"]
     try:

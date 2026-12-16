@@ -4,8 +4,8 @@ import streamlit as st
 
 from bmstu_navigation_agent.agent import AgentState, run_request
 from bmstu_navigation_agent.handoff import HandoffQueueError
-from bmstu_navigation_agent.journal import (JournalError, JournalHasher,
-                                            export_csv, read_events, summarize)
+from bmstu_navigation_agent.journal import (JournalError, export_csv,
+                                            read_events, summarize)
 from bmstu_navigation_agent.knowledge import (KnowledgeBaseError,
                                               read_knowledge_source)
 from bmstu_navigation_agent.openrouter import load_settings

@@ -49,13 +49,13 @@ class JournalTest(unittest.TestCase):
         self.assertEqual([
             "received", "classified", "knowledge_retrieved", "knowledge_checked", "answered",
             "received", "classified", "refused", "received", "model_error",
-        ], [event.activity for event in events])
-        self.assertEqual(["reference", "off_topic", "unknown"], [events[index].category for index in (4, 7, 9)])
+        ], [event["activity"] for event in events])
+        self.assertEqual(["reference", "off_topic", "unknown"], [events[index]["category"] for index in (4, 7, 9)])
         output = journal.export_csv(events).decode("utf-8-sig")
         self.assertNotIn("student@example.com", output)
         reader = csv.DictReader(StringIO(output))
         self.assertEqual(["case_id", "activity", "timestamp", "category"], reader.fieldnames)
-        self.assertEqual(len(events), len(list(reader)))
+        self.assertEqual(events, list(reader))
 
     def test_handoff_rolls_back_if_staging_its_events_fails(self):
         with (
@@ -65,7 +65,7 @@ class JournalTest(unittest.TestCase):
             with self.assertRaises(HandoffQueueError):
                 run_request({"question": "На карте ошибка"}, "complaint")
 
-        self.assertEqual(["received", "classified", "error"], [event.activity for event in journal.read_events()])
+        self.assertEqual(["received", "classified", "error"], [event["activity"] for event in journal.read_events()])
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertIsNone(connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'handoff_queue'").fetchone())
 
@@ -73,7 +73,7 @@ class JournalTest(unittest.TestCase):
         append_events = journal.append_events
 
         def fail_publication(path, events):
-            if events and events[-1].activity == "handoff":
+            if events and events[-1]["activity"] == "handoff":
                 raise OSError("test")
             append_events(path, events)
 
@@ -86,7 +86,7 @@ class JournalTest(unittest.TestCase):
             result = run_request({"question": "На карте ошибка"}, "complaint")
 
         self.assertEqual(1, result["handoff_number"])
-        self.assertEqual(["received", "classified", "handoff"], [event.activity for event in journal.read_events()])
+        self.assertEqual(["received", "classified", "handoff"], [event["activity"] for event in journal.read_events()])
 
     def test_recovery_recognizes_an_already_published_handoff(self):
         request = journal.RequestJournal("complaint", "complaint")
@@ -95,7 +95,7 @@ class JournalTest(unittest.TestCase):
         with journal.write_transaction() as connection:
             journal.stage_handoff(connection, request)
 
-        self.assertEqual(["classified", "handoff"], [event.activity for event in journal.read_events()])
+        self.assertEqual(["classified", "handoff"], [event["activity"] for event in journal.read_events()])
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM pending_handoff_events").fetchone()[0])
 
@@ -130,12 +130,12 @@ class JournalTest(unittest.TestCase):
             """)
             connection.execute("INSERT INTO journal_events VALUES (1, 'other', 'answered', '2026-12-02T10:00:00+00:00', 'reference')")
         journal.save_events([
-            Event("first", "received", "2026-12-14T10:00:00+00:00", "unknown"),
-            Event("second", "received", "2026-12-14T10:00:01+00:00", "unknown"),
-            Event("first", "classified", "2026-12-14T10:00:02+00:00", "location"),
-            Event("second", "classified", "2026-12-14T10:00:05+00:00", "reference"),
-            Event("second", "answered", "2026-12-14T10:00:06+00:00", "reference"),
-            Event("first", "handoff", "2026-12-14T10:00:11+00:00", "location"),
+            Event(case_id="first", activity="received", timestamp="2026-12-14T10:00:00+00:00", category="unknown"),
+            Event(case_id="second", activity="received", timestamp="2026-12-14T10:00:01+00:00", category="unknown"),
+            Event(case_id="first", activity="classified", timestamp="2026-12-14T10:00:02+00:00", category="location"),
+            Event(case_id="second", activity="classified", timestamp="2026-12-14T10:00:05+00:00", category="reference"),
+            Event(case_id="second", activity="answered", timestamp="2026-12-14T10:00:06+00:00", category="reference"),
+            Event(case_id="first", activity="handoff", timestamp="2026-12-14T10:00:11+00:00", category="location"),
         ])
 
         report = journal.summarize(journal.read_events())
@@ -145,27 +145,38 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(8, len(journal.journal_path().read_text(encoding="utf-8").splitlines()))
 
     def test_report_reads_a_manual_edit_and_appending_preserves_it(self):
-        journal.save_events([Event("first", "answered", "2026-12-14T10:00:00+00:00", "reference")])
+        journal.save_events([
+            Event(case_id="first", activity="answered", timestamp="2026-12-14T10:00:00+00:00", category="reference"),
+        ])
         path = journal.journal_path()
         path.write_text(path.read_text(encoding="utf-8").replace('"answered"', '"handoff"'), encoding="utf-8")
         edited = path.read_bytes()
-        journal.save_events([Event("second", "refused", "2026-12-14T10:00:02+00:00", "off_topic")])
+        journal.save_events([
+            Event(case_id="second", activity="refused", timestamp="2026-12-14T10:00:02+00:00", category="off_topic"),
+        ])
 
         self.assertTrue(path.read_bytes().startswith(edited))
         events = journal.read_events()
-        self.assertEqual(["handoff", "refused"], [event.activity for event in events])
+        self.assertEqual(["handoff", "refused"], [event["activity"] for event in events])
         self.assertEqual({"reference": 1}, dict(journal.summarize(events).handoffs_by_category))
 
     def test_malformed_json_reports_the_line_number(self):
-        journal.save_events([Event("first", "answered", "2026-12-14T10:00:00+00:00", "reference")])
-        with journal.journal_path().open("a", encoding="utf-8") as output:
-            output.write("{\n")
-
-        with self.assertRaisesRegex(journal.JournalError, "в строке 2"):
-            journal.read_events()
+        journal.save_events([
+            Event(case_id="first", activity="answered", timestamp="2026-12-14T10:00:00+00:00", category="reference"),
+        ])
+        path = journal.journal_path()
+        valid_line = path.read_text(encoding="utf-8")
+        invalid_lines = ("{\n", valid_line.replace('"case_id"', '"unexpected"'), valid_line.replace('"first"', "42"))
+        for invalid_line in invalid_lines:
+            with self.subTest(invalid_line=invalid_line):
+                path.write_text(valid_line + invalid_line, encoding="utf-8")
+                with self.assertRaisesRegex(journal.JournalError, "в строке 2"):
+                    journal.read_events()
 
     def test_missing_file_after_migration_is_reported(self):
-        journal.save_events([Event("first", "answered", "2026-12-14T10:00:00+00:00", "reference")])
+        journal.save_events([
+            Event(case_id="first", activity="answered", timestamp="2026-12-14T10:00:00+00:00", category="reference"),
+        ])
         path = journal.journal_path()
         path.rename(path.with_name("backup.txt"))
 
@@ -173,7 +184,9 @@ class JournalTest(unittest.TestCase):
             journal.read_events()
 
     def test_report_command_works_without_a_model_key_and_does_not_log_itself(self):
-        journal.save_events([Event("old", "handoff", "2026-12-14T10:00:00+00:00", "complaint")])
+        journal.save_events([
+            Event(case_id="old", activity="handoff", timestamp="2026-12-14T10:00:00+00:00", category="complaint"),
+        ])
         with patch("bmstu_navigation_agent.openrouter.load_settings", return_value=None):
             app = AppTest.from_file(str(APP)).run()
             app.chat_input[0].set_value("/report").run()

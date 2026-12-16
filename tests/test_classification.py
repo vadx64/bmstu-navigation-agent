@@ -19,7 +19,8 @@ class ClassificationTest(unittest.TestCase):
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch("bmstu_navigation_agent.journal.DATABASE_PATH", directory / "agent.sqlite3"))
         self.settings = self.enterContext(patch("bmstu_navigation_agent.openrouter.load_settings", return_value=SETTINGS))
-        self.model = self.enterContext(patch("bmstu_navigation_agent.openrouter.ChatOpenRouter")).return_value
+        self.client = self.enterContext(patch("bmstu_navigation_agent.openrouter.ChatOpenRouter"))
+        self.model = self.client.return_value
         self.model.bind_tools.return_value = self.model
         self.search = self.enterContext(patch("bmstu_navigation_agent.agent.search_knowledge", return_value=[]))
 
@@ -35,6 +36,13 @@ class ClassificationTest(unittest.TestCase):
         messages = self.model.invoke.call_args.args[0]
         self.assertEqual(2, len(messages))
         self.assertEqual(("human", "Где аудитория 504?"), messages[1])
+
+    def test_paid_nemotron_disables_reasoning_for_classification(self):
+        self.settings.return_value = OpenRouterSettings("offline-test-key", model="nvidia/nemotron-3.5-lightning")
+        self.model.invoke.return_value = AIMessage(content='{"category":"location"}')
+
+        self.assertEqual("location", classify_question("Где гардероб?"))
+        self.assertEqual({"enabled": False}, self.client.call_args.kwargs["reasoning"])
 
     def test_does_not_call_model_without_a_key(self):
         self.settings.return_value = None

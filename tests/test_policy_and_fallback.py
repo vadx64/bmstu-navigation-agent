@@ -56,7 +56,7 @@ class PolicyAndFallbackTest(unittest.TestCase):
                 self.assertFalse(app.exception)
                 self.assertEqual(POLICY_REFUSAL, app.markdown[-1].value)
         self.model.invoke.assert_not_called()
-        self.assertEqual(len(attempts), sum(event.activity == "refused" for event in journal.read_events()))
+        self.assertEqual(len(attempts), sum(event["activity"] == "refused" for event in journal.read_events()))
 
     def test_private_details_are_masked_before_network_and_chat_history(self):
         self.model.invoke.return_value = model_message(category="off_topic")
@@ -95,7 +95,7 @@ class PolicyAndFallbackTest(unittest.TestCase):
         self.assertIn(ANSWER, app.markdown[-1].value)
         self.assertIn(f"[«{QUESTION}»](?source=", app.markdown[-1].value)
         self.assertNotIn("test diagnostic", app.markdown[-1].value)
-        self.assertEqual(["received", "model_error", "answered_model_error"], [e.activity for e in journal.read_events()])
+        self.assertEqual(["received", "model_error", "answered_model_error"], [e["activity"] for e in journal.read_events()])
 
     def test_embedding_failure_without_exact_match_returns_temporary_message(self):
         self.model.invoke.return_value = model_message(category="location")
@@ -106,7 +106,7 @@ class PolicyAndFallbackTest(unittest.TestCase):
             result = run_request({"question": "Где столовая в УЛК?"}, "no-match")
 
         self.assertEqual(MODEL_UNAVAILABLE, result["answer"])
-        self.assertEqual(["received", "classified", "model_error"], [e.activity for e in journal.read_events()])
+        self.assertEqual(["received", "classified", "model_error"], [e["activity"] for e in journal.read_events()])
 
     def test_online_steps_share_one_model_budget(self):
         waited = Event()
@@ -146,4 +146,4 @@ class PolicyAndFallbackTest(unittest.TestCase):
 
         self.assertIn(ANSWER, result["answer"])
         self.model.invoke.assert_not_called()
-        self.assertEqual("answered_model_error", journal.read_events()[-1].activity)
+        self.assertEqual("answered_model_error", journal.read_events()[-1]["activity"])

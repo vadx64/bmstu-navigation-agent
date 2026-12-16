@@ -9,6 +9,13 @@
             "module": "bmstu_navigation_agent.handoff"
         },
         {
+            "name": "Проверка целостности журнала",
+            "type": "debugpy",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "module": "check_journal_integrity"
+        },
+        {
             "name": "Навигатор МГТУ (Streamlit)",
             "type": "debugpy",
             "request": "launch",

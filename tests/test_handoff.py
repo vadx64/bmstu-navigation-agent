@@ -127,14 +127,14 @@ class HandoffTest(unittest.TestCase):
             (1, "unresolved", f'{handoff.HANDOFF_REASONS["unresolved"]}. Аудитория 501'),
         ], self.queue_records())
         events = journal.read_events()
-        self.assertEqual(1, len({event.case_id for event in events}))
+        self.assertEqual(1, len({event["case_id"] for event in events}))
         self.assertEqual([
             "received", "classified", "knowledge_retrieved", "knowledge_checked", "room_checked",
             "clarification_requested", "clarification_received", "classified", "knowledge_retrieved",
             "knowledge_checked", "room_checked", "handoff",
-        ], [event.activity for event in events])
+        ], [event["activity"] for event in events])
         with closing(sqlite3.connect(self.queue_path)) as connection:
-            self.assertEqual((events[0].case_id,), connection.execute("SELECT case_id FROM handoff_queue").fetchone())
+            self.assertEqual((events[0]["case_id"],), connection.execute("SELECT case_id FROM handoff_queue").fetchone())
 
     def test_clarification_can_resolve_the_original_room_number(self):
         self.model.invoke.side_effect = [
